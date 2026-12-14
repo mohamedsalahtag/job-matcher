@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Job matcher</title>
+<meta name="claude:search" content="A job matcher web app built in React. Load a Word CV, enter a job search API key, choose countries and roles, and get matching recent jobs with LinkedIn links, company details and ATS keyword checks.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#fff;--ink:#14161a;--muted:#5b6470;--line:#dfe3e8;--accent:#0b5d63;--soft:#eef6f6}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,Segoe UI,Arial,sans-serif}
+header{background:var(--accent);color:#fff;padding:18px 20px}header h1{margin:0;font-size:30px;line-height:1.1}header p{margin:4px 0 0;opacity:.85}
+main{max-width:1100px;margin:0 auto;padding:16px}
+section{border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:12px 0}
+h2{font-size:20px;margin:0 0 8px}label.c{display:inline-flex;gap:6px;align-items:center;margin:4px 14px 4px 0;min-height:32px}
+input[type=text],input[type=password],input[type=number],textarea{font:inherit;font-size:16px;padding:8px;border:1px solid var(--line);border-radius:6px}
+input[type=text],input[type=password]{width:min(420px,100%)}textarea{width:100%}
+button,.btn{font:inherit;background:var(--accent);color:#fff;border:0;border-radius:20px;padding:9px 18px;cursor:pointer;text-decoration:none;display:inline-block;min-height:40px}
+button.ghost{background:#fff;color:var(--accent);border:1px solid var(--accent)}
+.muted{color:var(--muted);font-size:14px}.err{color:#a3261b;font-weight:600}
+.job{display:flex;gap:14px;border:1px solid var(--line);border-radius:10px;padding:14px;margin:10px 0}
+.job img{width:56px;height:56px;object-fit:contain;flex:none}.job b{font-size:17px}
+.pct{background:var(--soft);color:var(--accent);padding:2px 8px;border-radius:10px;font-size:14px;font-weight:600}
+details{margin-top:6px}summary{cursor:pointer;color:var(--accent);font-weight:600}
+pre{white-space:pre-wrap;font:inherit}a{color:var(--accent)}
+.chip{display:inline-block;padding:2px 9px;border-radius:12px;margin:2px;font-size:14px}.have{background:#d8f5d8}.miss{background:#ffe1d6}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+</style></head><body>
+<header><h1>Job matcher</h1><p>Find jobs that match your CV, check ATS keywords, and prepare each application.</p></header>
+<div id="root"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/htm@3.1.1/dist/htm.umd.js"></script>
+<script>
+{
+const COUNTRIES={sa:"Saudi Arabia",ae:"United Arab Emirates",qa:"Qatar"}, DEFAULT_ON=["sa"];
+const EXTRA_ROLES=["ERP Manager","IT Manager","ERP Project Manager"];
+const ATS_TERMS=["SAP","S/4HANA","ERP","SAP ECC","SAP Activate","Agile","Scrum","Waterfall","PMP","Prince2","ITIL","COBIT","TOGAF","Program management","Project management","Portfolio management","PMO","Budget","Vendor management","Stakeholder management","Change management","Risk management","Digital transformation","Business process","Data migration","Data governance","Master data","Integration","Cloud","Azure","AWS","Cybersecurity","Information security","IT strategy","IT governance","Infrastructure","Service management","SLA","KPI","Reporting","Analytics","Power BI","Supply chain","Procurement","Finance","Manufacturing","FMCG","Retail","Team leadership","Cutover","Go-live","Hypercare","UAT","Testing","Training","Rollout","Implementation","Upgrade","Arabic","English","Saudization","Vision 2030","ZATCA","e-invoicing","Microsoft Dynamics","Oracle"];
+const PATHS=["/search","/search-v2","/job-search","/search-jobs"];
+const store={get(k){try{return localStorage.getItem(k)}catch{return null}},set(k,v){try{localStorage.setItem(k,v)}catch{}}};
+let cvText=store.get("jm_cv")||"", cvRoles=[], skills=[];
+// read .docx in the browser (it is a zip; unzip word/document.xml)
+async function docxText(buf){
+  const v=new DataView(buf); let e=buf.byteLength-22; while(v.getUint32(e,true)!==0x06054b50)e--;
+  let p=v.getUint32(e+16,true); const n=v.getUint16(e+10,true), dec=new TextDecoder();
+  for(let i=0;i<n;i++){
+    const m=v.getUint16(p+10,true), cs=v.getUint32(p+20,true), fl=v.getUint16(p+28,true), xl=v.getUint16(p+30,true), cl=v.getUint16(p+32,true), off=v.getUint32(p+42,true);
+    const name=dec.decode(new Uint8Array(buf,p+46,fl));
+    if(name==="word/document.xml"){
+      const s=off+30+v.getUint16(off+26,true)+v.getUint16(off+28,true), data=new Uint8Array(buf,s,cs);
+      const xml=m===0?dec.decode(data):await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).text();
+      const t=xml.replace(/<\/w:p>|<w:br\/>/g,"\n").replace(/<w:tab\/>/g," ").replace(/<[^>]+>/g,"");
+      const d=document.createElement("textarea"); d.innerHTML=t; return d.value;
+    }
+    p+=46+fl+xl+cl;
+  }
+  throw new Error("Not a Word .docx file");
+}
+function profile(t){
+  const r=(t.match(/Target Roles?:\s*(.+)/)||[,""])[1];
+  cvRoles=r.split(/[|\/]/).map(s=>s.trim()).filter(Boolean);
+  let b=(t.match(/Core Skills\n([\s\S]+?)\nProfessional Experience/)||[,""])[1];
+  b=b.replace(/^[^:|\n]+:\s*/gm,"").replace(/\([^)]*\)/g,"");
+  skills=[...new Set(b.split(/\s*[|\n]\s*|\s+[\/&]\s+/).map(s=>s.trim()).filter(s=>s.length>1&&s.length<40))];
+}
+const has=(term,text)=>new RegExp("(?<!\\w)"+term.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g,"\\$&")+"(?!\\w)").test(text.toLowerCase());
+function keywords(jd){
+  const seen=new Map(); for(const t of [...ATS_TERMS,...skills]) seen.set(t.toLowerCase(),t);
+  const used=[...seen.values()].filter(t=>has(t,jd));
+  return {have:used.filter(t=>has(t,cvText)),miss:used.filter(t=>!has(t,cvText))};
+}
+
+
+async function jsearch(query,country,days,key){
+  const dp=days<=1?"today":days<=3?"3days":days<=7?"week":"month";
+  const qs=new URLSearchParams({query,country,date_posted:dp,num_pages:1});
+  for(const path of PATHS.slice()){
+    const r=await fetch(`https://jsearch.p.rapidapi.com${path}?${qs}`,{headers:{"x-rapidapi-key":key,"x-rapidapi-host":"jsearch.p.rapidapi.com"}});
+    if(r.status===404)continue;
+    if(!r.ok)throw new Error(`${r.status} on ${path}: ${(await r.text()).slice(0,200)}`);
+    PATHS.splice(0,PATHS.length,path);
+    const d=(await r.json()).data; return Array.isArray(d)?d:(d?.jobs||[]);
+  }
+  throw new Error("JSearch search address not found. Check the URL in RapidAPI's code snippet.");
+}
+const linkedin=j=>(j.apply_options||[]).map(o=>o.apply_link||"").find(l=>l.includes("linkedin"))||"";
+function score(j){const t=(j.job_title+" "+(j.job_description||"")).toLowerCase();const h=skills.filter(s=>has(s,t));return Math.round(100*h.length/Math.max(skills.length,1))}
+function prepare(j){
+  const k=keywords(j.job_description||"");
+  const text=`${j.job_title}\n${j.employer_name}\nApply: ${j.job_apply_link}\nLinkedIn: ${linkedin(j)||"-"}\n\nKEYWORDS ALREADY IN YOUR CV:\n${k.have.join("\n")}\n\nMISSING FROM YOUR CV (add only if true):\n${k.miss.join("\n")}\n\nJOB DESCRIPTION:\n${j.job_description||""}`;
+  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([text],{type:"text/plain"}));
+  a.download=`${(j.employer_name+" - "+j.job_title).replace(/[\\/:*?"<>|]/g,"").slice(0,80)}.txt`;a.click();
+  window.open(linkedin(j)||j.job_apply_link,"_blank","noopener");
+}
+
+const {useState}=React, html=htm.bind(React.createElement);
+const Keywords=({jd})=>{const {have,miss}=keywords(jd||"");return html`<div>
+  <p><b>Already in your CV</b> (keep them visible):<br/>${have.length?have.map(t=>html`<span key=${t} class="chip have">${t}</span>`):"none"}</p>
+  <p><b>Missing from your CV</b> (add only where true for you, in your own words):<br/>${miss.length?miss.map(t=>html`<span key=${t} class="chip miss">${t}</span>`):"none"}</p></div>`};
+const ext=(href,text)=>html`<a href=${href} target="_blank" rel="noopener">${text}</a>`;
+
+function Job({j}){
+  const li=linkedin(j), hl=j.job_highlights||{};
+  return html`<div class="job">
+    ${j.employer_logo&&html`<img src=${j.employer_logo} alt="" onError=${e=>e.target.style.display="none"}/>`}
+    <div><b>${j.job_title}</b> <span class="pct">${j._pct}% match</span><br/>
+      <span class="muted">${j.employer_name} · ${j.job_city||""} ${j.job_country||""} · posted ${(j.job_posted_at_datetime_utc||"").slice(0,10)} · via ${j.job_publisher}</span><br/>
+      ${li&&html`${ext(li,"Open on LinkedIn")} · `}${ext(j.job_apply_link,"Original posting")}${j.employer_website&&html` · ${ext(j.employer_website,"Company website")}`}
+      <br/><button style=${{marginTop:"8px"}} onClick=${()=>prepare(j)}>Prepare application</button>
+      <details><summary>ATS keywords</summary><${Keywords} jd=${j.job_description}/></details>
+      <details><summary>Job details</summary>
+        ${Object.entries(hl).map(([k,v])=>html`<div key=${k}><h4>${k}</h4><ul>${v.map((x,i)=>html`<li key=${i}>${x}</li>`)}</ul></div>`)}
+        <pre>${j.job_description}</pre></details>
+      <details><summary>Company</summary><p>${j.employer_name} · ${j.employer_company_type||"type n/a"}<br/>
+        ${ext("https://www.linkedin.com/search/results/companies/?keywords="+encodeURIComponent(j.employer_name||""),"Find company on LinkedIn")}</p></details>
+    </div></div>`;
+}
+
+function App(){
+  const [cv,setCv]=useState(()=>{if(cvText)profile(cvText);return cvText});
+  const [cvErr,setCvErr]=useState("");
+  const [key,setKey]=useState(store.get("jm_key")||"");
+  const [keyIn,setKeyIn]=useState("");
+  const [days,setDays]=useState(7);
+  const [cs,setCs]=useState(DEFAULT_ON);
+  const [extra,setExtra]=useState(()=>JSON.parse(store.get("jm_roles")||"[]"));
+  const [off,setOff]=useState([]);
+  const [newRole,setNewRole]=useState("");
+  const [status,setStatus]=useState(""); const [err,setErr]=useState("");
+  const [jobs,setJobs]=useState(null); const [title,setTitle]=useState("");
+  const [jd,setJd]=useState(""); const [jdShown,setJdShown]=useState(null);
+  const roles=[...new Set([...cvRoles,...EXTRA_ROLES,...extra])];
+  const toggle=(list,set,v)=>set(list.includes(v)?list.filter(x=>x!==v):[...list,v]);
+
+  async function loadCv(e){
+    const f=e.target.files[0]; if(!f)return;
+    try{const t=await docxText(await f.arrayBuffer());cvText=t;store.set("jm_cv",t);profile(t);setCv(t);setCvErr("")}
+    catch(x){setCvErr(x.message)}
+  }
+  async function search(){
+    setErr("");
+    if(!cv)return setErr("Load your CV first.");
+    if(!key)return setErr("Save your API key first.");
+    const rs=roles.filter(r=>!off.includes(r)), cutoff=Date.now()/1000-days*86400, seen=new Set(), out=[]; let n=0;
+    try{
+      for(const r of rs)for(const c of cs){
+        setStatus(`Searching ${++n} of ${rs.length*cs.length}: ${r} in ${COUNTRIES[c]}…`);
+        for(const j of await jsearch(`${r} in ${COUNTRIES[c]}`,c,days,key)){
+          if(seen.has(j.job_id)||(j.job_posted_at_timestamp&&j.job_posted_at_timestamp<cutoff))continue;
+          seen.add(j.job_id); j._pct=score(j); out.push(j);
+        }
+      }
+      out.sort((a,b)=>b._pct-a._pct); setJobs(out);
+      setTitle(`${out.length} jobs, last ${days} days, in ${cs.map(c=>COUNTRIES[c]).join(", ")}`);
+    }catch(x){setErr("Search failed: "+x.message)}
+    setStatus("");
+  }
+
+  return html`<main>
+  <section><h2>1. Your CV and API key</h2>
+    <p class="row"><input type="file" accept=".docx" onChange=${loadCv}/>
+      <span class="muted">${cvErr?html`<span class="err">${cvErr}</span>`:cv?`CV loaded: ${cvRoles.length} roles, ${skills.length} skills found`:"No CV loaded"}</span></p>
+    <p class="row"><input type="password" placeholder="JSearch X-RapidAPI-Key" autocomplete="off" value=${keyIn} onInput=${e=>setKeyIn(e.target.value)}/>
+      <button class="ghost" onClick=${()=>{const k=keyIn.trim();store.set("jm_key",k);setKey(k);setKeyIn("")}}>Save key</button>
+      <span class="muted">${key?"Key saved":""}</span></p>
+    <p class="muted">Your CV and key stay in this browser only. Get a free key at rapidapi.com: search "JSearch" and subscribe to the free plan.</p></section>
+  <section><h2>2. Search</h2>
+    <p>Jobs posted in the last <input type="number" min="1" max="30" value=${days} onInput=${e=>setDays(+e.target.value||7)} style=${{width:"70px"}}/> days</p>
+    <p><b>Countries</b><br/>${Object.entries(COUNTRIES).map(([c,nm])=>html`<label key=${c} class="c"><input type="checkbox" checked=${cs.includes(c)} onChange=${()=>toggle(cs,setCs,c)}/> ${nm}</label>`)}</p>
+    <p><b>Roles</b> <span class="muted">(from your CV, plus extras)</span><br/>${roles.map(r=>html`<label key=${r} class="c"><input type="checkbox" checked=${!off.includes(r)} onChange=${()=>toggle(off,setOff,r)}/> ${r}</label>`)}</p>
+    <p class="row"><input type="text" placeholder="Add another role" value=${newRole} onInput=${e=>setNewRole(e.target.value)}/>
+      <button class="ghost" onClick=${()=>{const r=newRole.trim();if(r){const x=[...extra,r];setExtra(x);store.set("jm_roles",JSON.stringify(x));setNewRole("")}}}>Add role</button></p>
+    <p class="row"><button onClick=${search} disabled=${!!status}>Search</button> <span class="muted">${status}</span> ${err&&html`<span class="err">${err}</span>`}</p></section>
+  <section><details><summary>Check a pasted job description</summary>
+    <textarea rows="8" value=${jd} onInput=${e=>setJd(e.target.value)}></textarea>
+    <p><button onClick=${()=>setJdShown(jd)}>Check keywords</button></p>${jdShown!==null&&html`<${Keywords} jd=${jdShown}/>`}</details></section>
+  ${jobs&&html`<h2>${title}</h2>${jobs.map(j=>html`<${Job} key=${j.job_id} j=${j}/>`)}`}
+  </main>`;
+}
+ReactDOM.createRoot(document.getElementById("root")).render(html`<${App}/>`);
+}
+</script></body></html>
